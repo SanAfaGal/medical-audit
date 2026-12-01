@@ -6,6 +6,8 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
+from app.core.reader import DocumentReader
+
 
 logger = logging.getLogger(__name__)
 
@@ -39,8 +41,25 @@ class DocumentProcessor:
             return False
 
     @staticmethod
+    def _page_count(file_path: Path) -> int | None:
+        """Pages of a PDF, or None if it cannot be opened as one."""
+        import fitz
+
+        try:
+            with fitz.open(file_path) as doc:
+                return doc.page_count if doc.is_pdf else None
+        except Exception:  # noqa: BLE001 - fitz raises many types on corrupt files; any failure = unreadable
+            return None
+
+    @staticmethod
     def compress_with_ghostscript(file_path: Path, quality: str = _GS_DEFAULT_QUALITY) -> bool:
-        """Compress a PDF using Ghostscript."""
+        """Compress a PDF using Ghostscript.
+
+        Ghostscript exits 0 even when it cannot parse the input (e.g. HP Scan files with a circular
+        indirect reference): it then writes an empty PDF (no pages, or blank pages). The output replaces
+        the original only if it opens, keeps the page count, and is not blank when the original had
+        content; otherwise the original is left untouched.
+        """
         temp = file_path.with_suffix(".opt.tmp")
         gs = _GHOSTSCRIPT_WIN if os.name == "nt" else _GHOSTSCRIPT_UNIX
         cmd = [
@@ -55,7 +74,17 @@ class DocumentProcessor:
             str(file_path),
         ]
         try:
+            expected_pages = DocumentProcessor._page_count(file_path)
+            had_content = not DocumentReader.is_blank(file_path)
             subprocess.run(cmd, check=True, capture_output=True, timeout=120)
+            if (
+                expected_pages is None
+                or DocumentProcessor._page_count(temp) != expected_pages
+                or (had_content and DocumentReader.is_blank(temp))
+            ):
+                logger.error("Ghostscript produced an invalid output for %s; original kept", file_path.name)
+                temp.unlink(missing_ok=True)
+                return False
             temp.replace(file_path)
             return True
         except FileNotFoundError:
