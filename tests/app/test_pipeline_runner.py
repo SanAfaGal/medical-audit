@@ -52,6 +52,7 @@ class TestStageRegistry:
             "RECATEGORIZE_SERVICES",
             "RUN_STAGING",
             "CHECK_NESTED_FOLDERS",
+            "DELETE_NESTED_FOLDERS",
             "REMOVE_NON_PDF",
             "NORMALIZE_FILES",
             "LIST_UNREADABLE_PDFS",

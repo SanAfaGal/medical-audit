@@ -81,6 +81,39 @@ class TestVerifyStages:
         assert any("Archivos desajustados: 1" in line for line in lines)
 
 
+class TestNestedFolderStages:
+    async def test_check_nested_folders_lists_without_deleting(self, stage_env):
+        stage_path = stage_env["stage_path"]
+        nested = stage_path / "HSL40" / "sub"
+        nested.mkdir(parents=True)
+        (nested / "a.pdf").touch()
+
+        lines = await _run("CHECK_NESTED_FOLDERS", stage_env)
+
+        assert any("subcarpetas: sub" in line for line in lines)
+        assert nested.exists()
+
+    async def test_delete_nested_folders_removes_the_subfolder_and_its_contents(self, stage_env):
+        stage_path = stage_env["stage_path"]
+        nested = stage_path / "HSL41" / "sub"
+        nested.mkdir(parents=True)
+        (nested / "a.pdf").touch()
+
+        lines = await _run("DELETE_NESTED_FOLDERS", stage_env)
+
+        assert any("Subcarpeta eliminada: sub" in line for line in lines)
+        assert not nested.exists()
+        assert (stage_path / "HSL41").exists()
+
+    async def test_delete_nested_folders_is_a_noop_when_nothing_is_nested(self, stage_env):
+        stage_path = stage_env["stage_path"]
+        (stage_path / "HSL42").mkdir()
+
+        lines = await _run("DELETE_NESTED_FOLDERS", stage_env)
+
+        assert any("No se encontraron subcarpetas anidadas para eliminar" in line for line in lines)
+
+
 class TestStageFolderGuard:
     async def test_a_missing_stage_folder_ends_the_stage_with_one_warning(self, stage_env):
         stage_env["stage_path"].rmdir()

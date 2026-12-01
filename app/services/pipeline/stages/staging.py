@@ -36,19 +36,21 @@ async def _run_staging(ctx: StageContext) -> AsyncGenerator[str, None]:
         yield plog("WARN", "No se encontraron carpetas hoja en DRIVE.")
 
 
+def _find_nested(path: Path) -> list[tuple[str, list[str]]]:
+    """Invoice-level folders directly under ``path`` that contain nested subdirectories."""
+    result = []
+    for d in sorted(path.iterdir()):
+        if d.is_dir():
+            subs = [s.name for s in sorted(d.iterdir()) if s.is_dir()]
+            if subs:
+                result.append((d.name, subs))
+    return result
+
+
 @stage("CHECK_NESTED_FOLDERS", requires="stage", missing="ERROR")
 async def _check_nested_folders(ctx: StageContext) -> AsyncGenerator[str, None]:
     """List invoice-level folders in STAGE that contain nested subdirectories."""
     stage_path: Path = ctx["stage_path"]
-
-    def _find_nested(path: Path) -> list[tuple[str, list[str]]]:
-        result = []
-        for d in sorted(path.iterdir()):
-            if d.is_dir():
-                subs = [s.name for s in sorted(d.iterdir()) if s.is_dir()]
-                if subs:
-                    result.append((d.name, subs))
-        return result
 
     executor = get_executor()
     nested = await executor(_find_nested, stage_path)
@@ -61,8 +63,50 @@ async def _check_nested_folders(ctx: StageContext) -> AsyncGenerator[str, None]:
     for name, subs in nested:
         yield plog("WARN", f"subcarpetas: {', '.join(subs)}", folder=name)
     yield plog(
-        "WARN", "Revisa y aplana estas carpetas para que los archivos queden directamente en la carpeta de factura."
+        "WARN",
+        "Corre 'Eliminar subcarpetas' para borrarlas, o aplánalas manualmente si necesitas conservar sus archivos.",
     )
+
+
+@stage("DELETE_NESTED_FOLDERS", requires="stage")
+async def _delete_nested_folders(ctx: StageContext) -> AsyncGenerator[str, None]:
+    """Permanently delete nested subdirectories found inside invoice-level folders in STAGE.
+
+    Deletes the subfolder and everything in it (``shutil.rmtree``) — files are not
+    moved up first. Requested by the business: these nested subfolders are never
+    expected to hold data worth keeping.
+    """
+    import shutil
+
+    stage_path: Path = ctx["stage_path"]
+
+    def _delete_all(path: Path) -> tuple[list[tuple[str, str]], list[tuple[str, str, str]]]:
+        nested = _find_nested(path)
+        deleted: list[tuple[str, str]] = []
+        errors: list[tuple[str, str, str]] = []
+        for folder_name, subs in nested:
+            for sub_name in subs:
+                target = path / folder_name / sub_name
+                try:
+                    shutil.rmtree(target)
+                    deleted.append((folder_name, sub_name))
+                except OSError as exc:
+                    errors.append((folder_name, sub_name, str(exc)))
+        return deleted, errors
+
+    executor = get_executor()
+    deleted, errors = await executor(_delete_all, stage_path)
+
+    if not deleted and not errors:
+        yield plog("INFO", "No se encontraron subcarpetas anidadas para eliminar.")
+        return
+
+    for folder_name, sub_name in deleted:
+        yield plog("INFO", f"Subcarpeta eliminada: {sub_name}", folder=folder_name)
+    for folder_name, sub_name, reason in errors:
+        yield plog("ERROR", f"No se pudo eliminar {sub_name}: {reason}", folder=folder_name)
+
+    yield plog("INFO", f"Subcarpetas eliminadas: {len(deleted)}/{len(deleted) + len(errors)}")
 
 
 def _size_kb(f: Path) -> float:
